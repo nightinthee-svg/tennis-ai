@@ -115,7 +115,23 @@
 
 <script>
   const SCRIPT_URL = "https://script.google.com/macros/s/AKfycbwIRogkOcqX-Y-YsfKgDWjfJp7WM9xv_ClkckSA1aeNhfbOCoG4XUNn9UBungUY7eaJaA/exec"; // ใส่ URL ของ Google Apps Script ถ้าต้องการส่งเข้า Sheets
+document.getElementById('saveBtn').onclick = async () => {
+  const rating = prompt("ให้คะแนนวงสวิงนี้ (1-5):", "5");
+  if (!rating) return;
 
+  await fetch(SCRIPT_URL, {
+    method: 'POST',
+    mode: 'no-cors', // เลี่ยง CORS บนเบราว์เซอร์
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      elbow: lastData.elbow,
+      speed: lastData.speed,
+      hipShoulderDiff: lastData.hipShoulderDiff,
+      rating: rating
+    })
+  });
+  speak("บันทึกสถิติเรียบร้อย");
+};
   const videoElement = document.getElementById('input_video');
   const canvasElement = document.getElementById('output_canvas');
   const canvasCtx = canvasElement.getContext('2d');
