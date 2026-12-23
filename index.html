@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-  <title>Tennis AI Coach - Self-Evolving</title>
+  <title>Tennis AI Coach - Smart Swing Filter</title>
   <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
   <script src="https://cdn.jsdelivr.net/npm/@mediapipe/control_utils/control_utils.js" crossorigin="anonymous"></script>
   <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js" crossorigin="anonymous"></script>
@@ -30,8 +30,8 @@
     .value { font-size: 20px; font-weight: 700; color: #00ff88; margin-top: 2px; }
     .verdict-banner {
       position: absolute; bottom: 12px; left: 12px; right: 12px; z-index: 10;
-      background: rgba(0, 0, 0, 0.8); border-radius: 12px; padding: 10px 14px;
-      border-left: 5px solid #00ff88; pointer-events: none;
+      background: rgba(0, 0, 0, 0.82); border-radius: 12px; padding: 10px 14px;
+      border-left: 5px solid #38bdf8; pointer-events: none;
     }
     .verdict-title { font-size: 16px; font-weight: 700; }
     .verdict-sub { font-size: 13px; color: #ddd; margin-top: 2px; }
@@ -42,6 +42,8 @@
       font-size: 14px; font-weight: 700; cursor: pointer;
     }
     .btn-primary { background: #00ff88; color: #000; }
+    .btn-armed { background: #22c55e; color: #000; }
+    .btn-standby { background: #eab308; color: #000; }
     .btn-secondary { background: #1e293b; color: #fff; border: 1px solid #334155; }
     .replay-box {
       background: #111827; border: 1px solid #1f2937; border-radius: 12px; padding: 12px;
@@ -83,13 +85,14 @@
     </div>
 
     <div class="verdict-banner" id="verdictBanner">
-      <div class="verdict-title" id="verdictTitle">พร้อมจับวงสวิง</div>
-      <div class="verdict-sub" id="verdictSub">ตั้งกล้องหน้าให้เห็นช่วงตัวถึงเท้า แล้วเริ่มสวิงได้เลย</div>
+      <div class="verdict-title" id="verdictTitle">⏸️ โหมดพักรอ (Standby)</div>
+      <div class="verdict-sub" id="verdictSub">กดปุ่ม "พร้อมจับสวิง" เมื่อจัดกล้องเสร็จและยืนเข้าตำแหน่งแล้ว</div>
     </div>
   </div>
 
   <div class="panel">
     <div class="controls">
+      <button class="btn-standby" id="armBtn">⏸️ โหมด: พักรอ (กดเพื่อเริ่มจับ)</button>
       <button class="btn-secondary" id="voiceBtn">🔊 เสียง: เปิด</button>
       <button class="btn-secondary" id="autoSaveBtn">☁️ ออโต้เซฟ: เปิด</button>
       <button class="btn-primary" id="manualClipBtn">🎬 อัด 3 วิ เดี๋ยวนี้</button>
@@ -109,7 +112,7 @@
     <div>
       <div style="font-weight:700; font-size:14px; margin-bottom:6px;">📋 ประวัติช็อตที่ตรวจจับได้ในรอบนี้</div>
       <div class="shot-list" id="shotList">
-        <div style="color:#94a3b8; font-size:13px;">ยังไม่มีช็อตที่สวิงเกินเกณฑ์</div>
+        <div style="color:#94a3b8; font-size:13px;">ยังไม่มีช็อตที่สวิงเข้าเกณฑ์</div>
       </div>
     </div>
   </div>
@@ -131,10 +134,13 @@
   const verdictSub = document.getElementById('verdictSub');
   const shotListEl = document.getElementById('shotList');
   const metaBarEl = document.getElementById('metaBar');
+  const armBtn = document.getElementById('armBtn');
 
+  let isArmed = false; // เริ่มต้นเป็นพักรอ เพื่อไม่ให้บันทึกตอนเปิดเว็บ/จัดกล้อง
   let voiceEnabled = true;
   let autoSaveEnabled = true;
   let prevWrist = null;
+  let wristTrail = []; // เก็บประวัติการขยับข้อมือช่วง 350ms ล่าสุดเพื่อวัดระยะกวาดจริง
   let lastTriggerTime = 0;
   let isCapturing3Sec = false;
   let recordedChunks = [];
@@ -142,17 +148,17 @@
   let shotsHistory = [];
 
   const RULES = {
-    speedThreshold: 80,
+    speedThreshold: 120,   // ขยับเกณฑ์ขั้นต่ำขึ้นเพื่อกรองการขยับตัวทั่วไป
+    minSwingArc: 220,      // ระยะกวาดรวมของข้อมือในช่วงสวิง (ยิ่งมากยิ่งต้องเหวี่ยงกว้างจริง)
     minGoodElbow: 145,
     minGoodHipDiff: 4,
-    cooldownMs: 3200
+    cooldownMs: 3500
   };
 
   function updateMetaBar(extraText = "") {
-    metaBarEl.innerHTML = `เกณฑ์ปัจจุบัน: Speed &gt; ${RULES.speedThreshold} | ศอก ≥ ${RULES.minGoodElbow}° | บิดตัว ≥ ${RULES.minGoodHipDiff}${extraText ? "<br>" + extraText : ""}`;
+    metaBarEl.innerHTML = `เกณฑ์: Speed &gt; ${RULES.speedThreshold} | ระยะกวาด ≥ ${RULES.minSwingArc} | ศอก ≥ ${RULES.minGoodElbow}° | บิดตัว ≥ ${RULES.minGoodHipDiff}${extraText ? "<br>" + extraText : ""}`;
   }
 
-  // ดึงเกณฑ์ล่าสุดจาก Google Sheets (Config_Rules)
   async function loadRulesFromSheets() {
     updateMetaBar("สถานะ: กำลังซิงก์เกณฑ์จาก Sheets...");
     try {
@@ -160,12 +166,13 @@
       const remoteRules = await res.json();
       if (remoteRules) {
         if (typeof remoteRules.speedThreshold === "number") RULES.speedThreshold = remoteRules.speedThreshold;
+        if (typeof remoteRules.minSwingArc === "number") RULES.minSwingArc = remoteRules.minSwingArc;
         if (typeof remoteRules.minGoodElbow === "number") RULES.minGoodElbow = remoteRules.minGoodElbow;
         if (typeof remoteRules.minGoodHipDiff === "number") RULES.minGoodHipDiff = remoteRules.minGoodHipDiff;
       }
       updateMetaBar("สถานะ: ซิงก์เกณฑ์จาก Sheets สำเร็จ");
     } catch (err) {
-      updateMetaBar("สถานะ: ใช้ค่าเริ่มต้นในเครื่อง (ยังไม่ได้ดึง Config_Rules)");
+      updateMetaBar("สถานะ: ใช้ค่าเริ่มต้นในเครื่อง");
     }
   }
 
@@ -177,6 +184,26 @@
     msg.rate = 1.05;
     window.speechSynthesis.speak(msg);
   }
+
+  armBtn.onclick = () => {
+    isArmed = !isArmed;
+    wristTrail = [];
+    prevWrist = null;
+    if (isArmed) {
+      armBtn.className = "btn-armed";
+      armBtn.innerText = "🟢 โหมด: พร้อมจับสวิง (กำลังจับ)";
+      verdictBanner.style.borderLeftColor = "#00ff88";
+      verdictTitle.innerText = "🟢 พร้อมจับวงสวิงแล้ว";
+      verdictSub.innerText = "เริ่มตีได้เลย ระบบจะจับเฉพาะวงสวิงที่กวาดจริง";
+      speak("พร้อมจับวงสวิงครับ");
+    } else {
+      armBtn.className = "btn-standby";
+      armBtn.innerText = "⏸️ โหมด: พักรอ (กดเพื่อเริ่มจับ)";
+      verdictBanner.style.borderLeftColor = "#eab308";
+      verdictTitle.innerText = "⏸️ โหมดพักรอ (Standby)";
+      verdictSub.innerText = "หยุดบันทึกชั่วคราว กดปุ่มพร้อมจับสวิงเมื่อต้องการเริ่มใหม่";
+    }
+  };
 
   document.getElementById('voiceBtn').onclick = (e) => {
     voiceEnabled = !voiceEnabled;
@@ -193,6 +220,34 @@
     let angle = Math.abs(radians * 180.0 / Math.PI);
     if (angle > 180.0) angle = 360 - angle;
     return Math.round(angle);
+  }
+
+  // คำนวณระยะกวาดรวมของข้อมือในช่วง 350ms ล่าสุด
+  function getRecentSwingArc(now) {
+    wristTrail = wristTrail.filter(pt => now - pt.t <= 350);
+    let arc = 0;
+    for (let i = 1; i < wristTrail.length; i++) {
+      const dx = wristTrail[i].x - wristTrail[i - 1].x;
+      const dy = wristTrail[i].y - wristTrail[i - 1].y;
+      arc += Math.sqrt(dx * dx + dy * dy) * 1000;
+    }
+    return Math.round(arc);
+  }
+
+  // ตรวจสอบว่าเป็นวงสวิงจริง ไม่ใช่แค่ขยับหน้า/ยกมือใกล้หัวหรือเดินเข้าออกกล้อง
+  function isRealTennisSwing(speed, swingArc, wrist, shoulder, hipRight, hipLeft, visibilityOk) {
+    if (!isArmed) return false;
+    if (!visibilityOk) return false;
+
+    // ต้องเห็นทั้งช่วงไหล่และสะโพกชัดเจน เพื่อลดการจับตอนส่องหน้าใกล้ๆ
+    const bodySpan = Math.abs(hipRight.x - hipLeft.x);
+    if (bodySpan < 0.05) return false;
+
+    // กันการจับตอนยกมือปาดหน้า/หัว (ข้อมืออยู่สูงกว่าระดับศอกและใกล้ศีรษะเกินไปในวงธรรมดา)
+    const isNearHead = wrist.y < shoulder.y - 0.18;
+    if (isNearHead && swingArc < RULES.minSwingArc * 1.2) return false;
+
+    return speed > RULES.speedThreshold && swingArc >= RULES.minSwingArc;
   }
 
   function evaluateSwing(elbow, speed, hipDiff) {
@@ -230,7 +285,7 @@
           speed: shot.speed,
           hipShoulderDiff: shot.hipDiff,
           rating: shot.isGood ? 5 : 2,
-          note: `${shot.statusText}: ${shot.reason}`
+          note: `${shot.statusText}: ${shot.reason} (Arc:${shot.swingArc})`
         })
       });
       shot.syncing = false;
@@ -288,7 +343,7 @@
     }, 3000);
   }
 
-  function registerShot(elbow, speed, hipDiff, triggerClip = true) {
+  function registerShot(elbow, speed, hipDiff, swingArc, triggerClip = true) {
     const now = Date.now();
     if (triggerClip && (now - lastTriggerTime < RULES.cooldownMs)) return;
     lastTriggerTime = now;
@@ -299,6 +354,7 @@
       elbow,
       speed,
       hipDiff,
+      swingArc,
       isGood: evalResult.isGood,
       statusText: evalResult.statusText,
       reason: evalResult.reason,
@@ -311,7 +367,7 @@
     if (shotsHistory.length > 20) shotsHistory.pop();
 
     verdictBanner.style.borderLeftColor = shot.isGood ? '#00ff88' : '#fb7185';
-    verdictTitle.innerHTML = `<span class="${shot.isGood ? 'tag-good' : 'tag-bad'}">${shot.statusText}</span> • Speed ${shot.speed}`;
+    verdictTitle.innerHTML = `<span class="${shot.isGood ? 'tag-good' : 'tag-bad'}">${shot.statusText}</span> • Speed ${shot.speed} (Arc ${swingArc})`;
     verdictSub.innerText = shot.reason;
 
     speak(evalResult.voiceMsg);
@@ -323,7 +379,7 @@
 
   function renderShotsList() {
     if (shotsHistory.length === 0) {
-      shotListEl.innerHTML = '<div style="color:#94a3b8; font-size:13px;">ยังไม่มีช็อตที่สวิงเกินเกณฑ์</div>';
+      shotListEl.innerHTML = '<div style="color:#94a3b8; font-size:13px;">ยังไม่มีช็อตที่สวิงเข้าเกณฑ์</div>';
       return;
     }
 
@@ -336,7 +392,7 @@
           ${s.syncing ? ' • ⏳ กำลังส่ง...' : (s.saved ? ' • ✅ ลง Sheets แล้ว' : '')}
         </div>
         <div style="color:#cbd5e1; font-size:12px; margin-top:2px;">
-          ศอก ${s.elbow}° | สปีด ${s.speed} | บิดตัว ${s.hipDiff} — ${s.reason}
+          ศอก ${s.elbow}° | สปีด ${s.speed} | กวาด ${s.swingArc} | บิดตัว ${s.hipDiff} — ${s.reason}
         </div>
       </div>
     `).join('');
@@ -344,9 +400,9 @@
 
   document.getElementById('manualClipBtn').onclick = () => {
     const elbow = parseInt(elbowAngleEl.innerText) || 150;
-    const speed = parseInt(swingSpeedEl.innerText) || (RULES.speedThreshold + 15);
+    const speed = parseInt(swingSpeedEl.innerText) || (RULES.speedThreshold + 20);
     const hipDiff = parseInt(hipDiffEl.innerText) || RULES.minGoodHipDiff;
-    registerShot(elbow, speed, hipDiff, true);
+    registerShot(elbow, speed, hipDiff, RULES.minSwingArc, true);
   };
 
   document.getElementById('playNormalBtn').onclick = () => {
@@ -371,7 +427,7 @@
 
     if (results.poseLandmarks) {
       const lm = results.poseLandmarks;
-      drawConnectors(canvasCtx, lm, POSE_CONNECTIONS, { color: '#00ff88', lineWidth: 3 });
+      drawConnectors(canvasCtx, lm, POSE_CONNECTIONS, { color: isArmed ? '#00ff88' : '#64748b', lineWidth: 3 });
       drawLandmarks(canvasCtx, lm, { color: '#ff0055', lineWidth: 2, radius: 3 });
 
       const shoulderRight = lm[12];
@@ -381,9 +437,17 @@
       const hipRight = lm[24];
       const hipLeft = lm[23];
 
+      const visibilityOk =
+        (shoulderRight.visibility ?? 1) > 0.5 &&
+        (elbowRight.visibility ?? 1) > 0.5 &&
+        (wristRight.visibility ?? 1) > 0.5 &&
+        (hipRight.visibility ?? 1) > 0.4 &&
+        (hipLeft.visibility ?? 1) > 0.4;
+
       const angle = calculateAngle(shoulderRight, elbowRight, wristRight);
       elbowAngleEl.innerText = angle + '°';
 
+      const now = Date.now();
       let speed = 0;
       if (prevWrist) {
         const dx = wristRight.x - prevWrist.x;
@@ -391,6 +455,8 @@
         speed = Math.round(Math.sqrt(dx * dx + dy * dy) * 1000);
       }
       prevWrist = wristRight;
+      wristTrail.push({ x: wristRight.x, y: wristRight.y, t: now });
+      const swingArc = getRecentSwingArc(now);
       swingSpeedEl.innerText = speed;
 
       const shoulderSpan = Math.abs(shoulderRight.x - shoulderLeft.x);
@@ -398,8 +464,8 @@
       const hipShoulderDiff = Math.round((shoulderSpan - hipSpan) * 100);
       hipDiffEl.innerText = hipShoulderDiff;
 
-      if (speed > RULES.speedThreshold) {
-        registerShot(angle, speed, hipShoulderDiff, true);
+      if (isRealTennisSwing(speed, swingArc, wristRight, shoulderRight, hipRight, hipLeft, visibilityOk)) {
+        registerShot(angle, speed, hipShoulderDiff, swingArc, true);
       }
     }
     canvasCtx.restore();
@@ -409,8 +475,8 @@
   pose.setOptions({
     modelComplexity: 1,
     smoothLandmarks: true,
-    minDetectionConfidence: 0.5,
-    minTrackingConfidence: 0.5
+    minDetectionConfidence: 0.55,
+    minTrackingConfidence: 0.55
   });
   pose.onResults(onResults);
 
