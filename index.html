@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-  <title>Tennis AI Coach - Phase 2</title>
+  <title>Tennis AI Coach - Auto Sync</title>
   <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
   <script src="https://cdn.jsdelivr.net/npm/@mediapipe/control_utils/control_utils.js" crossorigin="anonymous"></script>
   <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js" crossorigin="anonymous"></script>
@@ -59,6 +59,7 @@
     }
     .tag-good { color: #00ff88; font-weight: 700; }
     .tag-bad { color: #fb7185; font-weight: 700; }
+    .sync-status { font-size: 12px; color: #38bdf8; }
   </style>
 </head>
 <body>
@@ -84,16 +85,18 @@
 
     <div class="verdict-banner" id="verdictBanner">
       <div class="verdict-title" id="verdictTitle">พร้อมจับวงสวิง</div>
-      <div class="verdict-sub" id="verdictSub">ตั้งกล้องหน้าให้เห็นช่วงตัวถึงเท้า แล้วเริ่มสวิงได้เลย</div>
+      <div class="verdict-sub" id="verdictSub">ตั้งกล้องหน้าให้เห็นช่วงตัวถึงเท้า แล้วเริ่มสวิงได้เลย (บันทึกอัตโนมัติ)</div>
     </div>
   </div>
 
   <div class="panel">
     <div class="controls">
       <button class="btn-secondary" id="voiceBtn">🔊 เสียง: เปิด</button>
+      <button class="btn-secondary" id="autoSaveBtn">☁️ ออโต้เซฟ: เปิด</button>
       <button class="btn-primary" id="manualClipBtn">🎬 อัด 3 วิ เดี๋ยวนี้</button>
-      <button class="btn-warn" id="saveLastBtn">☁️ บันทึกล่าสุดลง Sheets</button>
     </div>
+
+    <div class="sync-status" id="syncStatus">สถานะฐานข้อมูล: พร้อมส่งอัตโนมัติเมื่อสวิงเกิน Speed 80</div>
 
     <div class="replay-box">
       <div style="font-weight:700; font-size:14px;">🎥 รีเพลย์ช็อตล่าสุด (3 วินาที)</div>
@@ -114,24 +117,8 @@
 </div>
 
 <script>
-  const SCRIPT_URL = "https://script.google.com/macros/s/AKfycbwIRogkOcqX-Y-YsfKgDWjfJp7WM9xv_ClkckSA1aeNhfbOCoG4XUNn9UBungUY7eaJaA/exec"; // ใส่ URL ของ Google Apps Script ถ้าต้องการส่งเข้า Sheets
-document.getElementById('saveBtn').onclick = async () => {
-  const rating = prompt("ให้คะแนนวงสวิงนี้ (1-5):", "5");
-  if (!rating) return;
+  const SCRIPT_URL = "https://script.google.com/macros/s/AKfycbwIRogkOcqX-Y-YsfKgDWjfJp7WM9xv_ClkckSA1aeNhfbOCoG4XUNn9UBungUY7eaJaA/exec";
 
-  await fetch(SCRIPT_URL, {
-    method: 'POST',
-    mode: 'no-cors', // เลี่ยง CORS บนเบราว์เซอร์
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      elbow: lastData.elbow,
-      speed: lastData.speed,
-      hipShoulderDiff: lastData.hipShoulderDiff,
-      rating: rating
-    })
-  });
-  speak("บันทึกสถิติเรียบร้อย");
-};
   const videoElement = document.getElementById('input_video');
   const canvasElement = document.getElementById('output_canvas');
   const canvasCtx = canvasElement.getContext('2d');
@@ -144,23 +131,22 @@ document.getElementById('saveBtn').onclick = async () => {
   const verdictTitle = document.getElementById('verdictTitle');
   const verdictSub = document.getElementById('verdictSub');
   const shotListEl = document.getElementById('shotList');
+  const syncStatusEl = document.getElementById('syncStatus');
 
   let voiceEnabled = true;
+  let autoSaveEnabled = true;
   let prevWrist = null;
   let lastTriggerTime = 0;
   let isCapturing3Sec = false;
   let recordedChunks = [];
   let mediaRecorder = null;
   let shotsHistory = [];
-  let latestShot = null;
 
-  // เกณฑ์การวิเคราะห์ (ปรับจูนต่อได้ในเฟส 3)
   const RULES = {
     speedThreshold: 80,
-    minGoodElbow: 145,     // เหมาะกับวงสวิงค่อนข้างเหยียด/คุมวงไม่หักศอกเกินไป
-    maxGoodElbow: 180,
-    minGoodHipDiff: 4,     // บ่งบอกการบิดช่วงไหล่สัมพันธ์กับสะโพก
-    cooldownMs: 3200       // เว้นระยะอย่างน้อย 3.2 วินาทีต่อการทริกเกอร์ 1 ครั้ง
+    minGoodElbow: 145,
+    minGoodHipDiff: 4,
+    cooldownMs: 3200
   };
 
   function speak(text) {
@@ -177,6 +163,11 @@ document.getElementById('saveBtn').onclick = async () => {
     e.target.innerText = voiceEnabled ? '🔊 เสียง: เปิด' : '🔇 เสียง: ปิด';
   };
 
+  document.getElementById('autoSaveBtn').onclick = (e) => {
+    autoSaveEnabled = !autoSaveEnabled;
+    e.target.innerText = autoSaveEnabled ? '☁️ ออโต้เซฟ: เปิด' : '☁️ ออโต้เซฟ: ปิด';
+  };
+
   function calculateAngle(a, b, c) {
     const radians = Math.atan2(c.y - b.y, c.x - b.x) - Math.atan2(a.y - b.y, a.x - b.x);
     let angle = Math.abs(radians * 180.0 / Math.PI);
@@ -184,155 +175,31 @@ document.getElementById('saveBtn').onclick = async () => {
     return Math.round(angle);
   }
 
-  // ประเมินผลว่า "ตีดี" หรือ "ควรปรับ" พร้อมเหตุผล
   function evaluateSwing(elbow, speed, hipDiff) {
     const issues = [];
     const positives = [];
 
-    if (elbow < RULES.minGoodElbow) {
-      issues.push(`งอศอกมากไป (${elbow}°)`);
-    } else {
-      positives.push(`มุมศอกเปิดดี (${elbow}°)`);
-    }
+    if (elbow < RULES.minGoodElbow) issues.push(`งอศอกมากไป (${elbow}°)`);
+    else positives.push(`มุมศอกเปิดดี (${elbow}°)`);
 
-    if (hipDiff < RULES.minGoodHipDiff) {
-      issues.push(`บิดลำตัวน้อย (${hipDiff})`);
-    } else {
-      positives.push(`บิดลำตัวดี (${hipDiff})`);
-    }
+    if (hipDiff < RULES.minGoodHipDiff) issues.push(`บิดลำตัวน้อย (${hipDiff})`);
+    else positives.push(`บิดลำตัวดี (${hipDiff})`);
 
     const isGood = issues.length === 0;
     return {
       isGood,
       statusText: isGood ? 'ตีดี (GOOD)' : 'ควรปรับ (NEEDS WORK)',
-      reason: isGood
-        ? positives.join(' • ')
-        : issues.join(' • '),
-      voiceMsg: isGood
-        ? 'ตีดีครับ วงนิ่งและหมุนตัวดี'
-        : 'ควรปรับครับ ' + issues.join(' และ ')
+      reason: isGood ? positives.join(' • ') : issues.join(' • '),
+      voiceMsg: isGood ? 'ตีดีครับ วงนิ่งและหมุนตัวดี' : 'ควรปรับครับ ' + issues.join(' และ ')
     };
   }
 
-  // เลือก mimeType ที่เบราว์เซอร์รองรับสำหรับอัดวิดีโอ
-  function getSupportedMimeType() {
-    const types = ['video/mp4', 'video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'];
-    for (const type of types) {
-      if (MediaRecorder.isTypeSupported(type)) return type;
-    }
-    return '';
-  }
-
-  // เริ่มต้นเตรียม MediaRecorder จาก Stream ของกล้อง
-  function setupRecorder(stream) {
-    const mimeType = getSupportedMimeType();
-    mediaRecorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
-
-    mediaRecorder.ondataavailable = (event) => {
-      if (event.data && event.data.size > 0) {
-        recordedChunks.push(event.data);
-      }
-    };
-
-    mediaRecorder.onstop = () => {
-      const blobType = mimeType || 'video/mp4';
-      const blob = new Blob(recordedChunks, { type: blobType });
-      recordedChunks = [];
-      const url = URL.createObjectURL(blob);
-      replayVideo.src = url;
-      replayVideo.load();
-      isCapturing3Sec = false;
-    };
-  }
-
-  // อัดวิดีโอ 3 วินาที
-  function recordThreeSeconds(shotMeta) {
-    if (!mediaRecorder || isCapturing3Sec) return;
-    isCapturing3Sec = true;
-    recordedChunks = [];
-    mediaRecorder.start();
-
-    if (shotMeta) {
-      shotMeta.recording = true;
-      renderShotsList();
-    }
-
-    setTimeout(() => {
-      if (mediaRecorder && mediaRecorder.state === 'recording') {
-        mediaRecorder.stop();
-      }
-      if (shotMeta) {
-        shotMeta.recording = false;
-        renderShotsList();
-      }
-    }, 3000);
-  }
-
-  // บันทึกช็อตลงลิสต์และอัปเดตแบนเนอร์
-  function registerShot(elbow, speed, hipDiff, triggerClip = true) {
-    const now = Date.now();
-    if (triggerClip && (now - lastTriggerTime < RULES.cooldownMs)) return;
-    lastTriggerTime = now;
-
-    const evalResult = evaluateSwing(elbow, speed, hipDiff);
-    const shot = {
-      time: new Date().toLocaleTimeString('th-TH', { hour12: false }),
-      elbow,
-      speed,
-      hipDiff,
-      isGood: evalResult.isGood,
-      statusText: evalResult.statusText,
-      reason: evalResult.reason,
-      recording: false
-    };
-
-    latestShot = shot;
-    shotsHistory.unshift(shot);
-    if (shotsHistory.length > 20) shotsHistory.pop();
-
-    verdictBanner.style.borderLeftColor = shot.isGood ? '#00ff88' : '#fb7185';
-    verdictTitle.innerHTML = `<span class="${shot.isGood ? 'tag-good' : 'tag-bad'}">${shot.statusText}</span> • Speed ${shot.speed}`;
-    verdictSub.innerText = shot.reason;
-
-    speak(evalResult.voiceMsg);
+  // ส่งข้อมูลเข้า Google Sheets อัตโนมัติ (ไม่เด้งป๊อปอัปขัดจังหวะตอนซ้อม)
+  async function sendShotToSheets(shot, isAuto = true) {
+    if (!SCRIPT_URL) return;
+    shot.syncing = true;
     renderShotsList();
-
-    if (triggerClip) {
-      recordThreeSeconds(shot);
-    }
-  }
-
-  function renderShotsList() {
-    if (shotsHistory.length === 0) {
-      shotListEl.innerHTML = '<div style="color:#94a3b8; font-size:13px;">ยังไม่มีช็อตที่สวิงเกินเกณฑ์ (Speed > 80)</div>';
-      return;
-    }
-
-    shotListEl.innerHTML = shotsHistory.map((s, idx) => `
-      <div class="shot-item">
-        <div>
-          <div>
-            <span class="${s.isGood ? 'tag-good' : 'tag-bad'}">${s.statusText}</span>
-            <strong>#${shotsHistory.length - idx}</strong> (${s.time})
-            ${s.recording ? ' • 🔴 กำลังอัด 3 วิ' : ''}
-          </div>
-          <div style="color:#cbd5e1; font-size:12px;">
-            ศอก ${s.elbow}° | สปีด ${s.speed} | บิดตัว ${s.hipDiff} — ${s.reason}
-          </div>
-        </div>
-        <button class="btn-secondary" onclick="sendShotToSheets(${idx})">ส่ง</button>
-      </div>
-    `).join('');
-  }
-
-  // ส่งข้อมูลช็อตไปยัง Google Sheets (เฟส 3)
-  window.sendShotToSheets = async function(index) {
-    const shot = shotsHistory[index];
-    if (!shot) return;
-    if (!SCRIPT_URL || SCRIPT_URL === "YOUR_SCRIPT_URL") {
-      alert(`ผลวิเคราะห์ช็อตนี้:\nสถานะ: ${shot.statusText}\nเหตุผล: ${shot.reason}\nมุมศอก: ${shot.elbow}° | สปีด: ${shot.speed} | บิดตัว: ${shot.hipDiff}\n\n(ยังไม่ได้ใส่ SCRIPT_URL ของ Google Sheets)`);
-      return;
-    }
+    syncStatusEl.innerText = `กำลังบันทึกช็อตเวลา ${shot.time} ลง Google Sheets...`;
 
     try {
       await fetch(SCRIPT_URL, {
@@ -347,20 +214,117 @@ document.getElementById('saveBtn').onclick = async () => {
           note: `${shot.statusText}: ${shot.reason}`
         })
       });
-      speak("บันทึกช็อตลงชีตแล้ว");
-      alert("บันทึกช็อตลง Google Sheets เรียบร้อยแล้วครับ");
+      shot.syncing = false;
+      shot.saved = true;
+      syncStatusEl.innerText = `✅ บันทึกอัตโนมัติสำเร็จ (${shot.time})`;
+      if (!isAuto) speak("บันทึกช็อตลงชีตแล้ว");
     } catch (err) {
-      alert("ส่งข้อมูลไม่สำเร็จ: " + err.message);
+      shot.syncing = false;
+      syncStatusEl.innerText = `❌ ส่งข้อมูลไม่สำเร็จ: ${err.message}`;
     }
-  };
+    renderShotsList();
+  }
 
-  document.getElementById('saveLastBtn').onclick = () => {
-    if (!latestShot) {
-      alert("ยังไม่มีช็อตล่าสุดให้บันทึกครับ ลองสวิงให้ Speed เกิน 80 หรือกดอัด 3 วิก่อน");
+  function getSupportedMimeType() {
+    const types = ['video/mp4', 'video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'];
+    for (const type of types) {
+      if (MediaRecorder.isTypeSupported(type)) return type;
+    }
+    return '';
+  }
+
+  function setupRecorder(stream) {
+    const mimeType = getSupportedMimeType();
+    mediaRecorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+
+    mediaRecorder.ondataavailable = (event) => {
+      if (event.data && event.data.size > 0) recordedChunks.push(event.data);
+    };
+
+    mediaRecorder.onstop = () => {
+      const blob = new Blob(recordedChunks, { type: mimeType || 'video/mp4' });
+      recordedChunks = [];
+      replayVideo.src = URL.createObjectURL(blob);
+      replayVideo.load();
+      isCapturing3Sec = false;
+    };
+  }
+
+  function recordThreeSeconds(shotMeta) {
+    if (!mediaRecorder || isCapturing3Sec) return;
+    isCapturing3Sec = true;
+    recordedChunks = [];
+    mediaRecorder.start();
+
+    if (shotMeta) {
+      shotMeta.recording = true;
+      renderShotsList();
+    }
+
+    setTimeout(() => {
+      if (mediaRecorder && mediaRecorder.state === 'recording') mediaRecorder.stop();
+      if (shotMeta) {
+        shotMeta.recording = false;
+        renderShotsList();
+      }
+    }, 3000);
+  }
+
+  function registerShot(elbow, speed, hipDiff, triggerClip = true) {
+    const now = Date.now();
+    if (triggerClip && (now - lastTriggerTime < RULES.cooldownMs)) return;
+    lastTriggerTime = now;
+
+    const evalResult = evaluateSwing(elbow, speed, hipDiff);
+    const shot = {
+      time: new Date().toLocaleTimeString('th-TH', { hour12: false }),
+      elbow,
+      speed,
+      hipDiff,
+      isGood: evalResult.isGood,
+      statusText: evalResult.statusText,
+      reason: evalResult.reason,
+      recording: false,
+      saved: false,
+      syncing: false
+    };
+
+    shotsHistory.unshift(shot);
+    if (shotsHistory.length > 20) shotsHistory.pop();
+
+    verdictBanner.style.borderLeftColor = shot.isGood ? '#00ff88' : '#fb7185';
+    verdictTitle.innerHTML = `<span class="${shot.isGood ? 'tag-good' : 'tag-bad'}">${shot.statusText}</span> • Speed ${shot.speed}`;
+    verdictSub.innerText = shot.reason;
+
+    speak(evalResult.voiceMsg);
+    renderShotsList();
+
+    if (triggerClip) recordThreeSeconds(shot);
+    if (autoSaveEnabled) sendShotToSheets(shot, true);
+  }
+
+  function renderShotsList() {
+    if (shotsHistory.length === 0) {
+      shotListEl.innerHTML = '<div style="color:#94a3b8; font-size:13px;">ยังไม่มีช็อตที่สวิงเกินเกณฑ์ (Speed > 80)</div>';
       return;
     }
-    window.sendShotToSheets(0);
-  };
+
+    shotListEl.innerHTML = shotsHistory.map((s) => `
+      <div class="shot-item">
+        <div>
+          <div>
+            <span class="${s.isGood ? 'tag-good' : 'tag-bad'}">${s.statusText}</span>
+            (${s.time})
+            ${s.recording ? ' • 🔴 อัด 3 วิ' : ''}
+            ${s.syncing ? ' • ⏳ กำลังส่ง...' : (s.saved ? ' • ✅ ลง Sheets แล้ว' : '')}
+          </div>
+          <div style="color:#cbd5e1; font-size:12px;">
+            ศอก ${s.elbow}° | สปีด ${s.speed} | บิดตัว ${s.hipDiff} — ${s.reason}
+          </div>
+        </div>
+      </div>
+    `).join('');
+  }
 
   document.getElementById('manualClipBtn').onclick = () => {
     const elbow = parseInt(elbowAngleEl.innerText) || 150;
@@ -434,7 +398,6 @@ document.getElementById('saveBtn').onclick = async () => {
   });
   pose.onResults(onResults);
 
-  // เปิดกล้องหน้าและผูก stream เข้ากับ MediaRecorder
   async function initCameraAndRecorder() {
     const stream = await navigator.mediaDevices.getUserMedia({
       video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } },
